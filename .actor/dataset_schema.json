@@ -1,0 +1,67 @@
+{
+  "actorSpecification": 1,
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "transformation": {
+        "fields": [
+          "product_code",
+          "product_title",
+          "rating",
+          "review_title",
+          "review_text",
+          "published_date",
+          "reviewer_name",
+          "party_type",
+          "helpful_votes",
+          "product_url"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "product_code": {
+            "label": "Product Code",
+            "format": "text"
+          },
+          "product_title": {
+            "label": "Product",
+            "format": "text"
+          },
+          "rating": {
+            "label": "Rating",
+            "format": "number"
+          },
+          "review_title": {
+            "label": "Title",
+            "format": "text"
+          },
+          "review_text": {
+            "label": "Review",
+            "format": "text"
+          },
+          "published_date": {
+            "label": "Published",
+            "format": "date"
+          },
+          "reviewer_name": {
+            "label": "Reviewer",
+            "format": "text"
+          },
+          "party_type": {
+            "label": "Party Type",
+            "format": "text"
+          },
+          "helpful_votes": {
+            "label": "Helpful",
+            "format": "number"
+          },
+          "product_url": {
+            "label": "URL",
+            "format": "link"
+          }
+        }
+      }
+    }
+  }
+}
