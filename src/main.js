@@ -879,10 +879,23 @@ async function main() {
         let destinationName;
         let session;
         try {
-            session = await createHttpSession(proxyConfiguration);
+            if (proxyConfiguration) {
+                session = await establishBrowserSession(proxyConfiguration, referer, target.productCode);
+            } else {
+                session = await createHttpSession(proxyConfiguration);
+            }
         } catch (error) {
-            log.warning(`Skipping product ${target.productCode}: could not create an HTTP session | ${error.message}`);
-            continue;
+            log.warning(
+                `Browser-backed session unavailable for ${target.productCode}: ${error.message}. Falling back to direct HTTP.`,
+            );
+            try {
+                session = await createHttpSession(proxyConfiguration);
+            } catch (httpError) {
+                log.warning(
+                    `Skipping product ${target.productCode}: could not create a session | ${httpError.message}`,
+                );
+                continue;
+            }
         }
 
         const rotateToBrowserSession = async (label) => {
