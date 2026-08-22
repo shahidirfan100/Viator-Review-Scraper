@@ -1,6 +1,11 @@
 {
-  "startUrl": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM",
-  "results_wanted": 20,
-  "max_pages": 5,
-  "sort_by": "DATE"
-  }
+    "startUrl": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM",
+    "results_wanted": 20,
+    "max_pages": 5,
+    "sort_by": "DATE",
+    "proxyConfiguration": {
+        "useApifyProxy": true,
+        "apifyProxyGroups": ["RESIDENTIAL"],
+        "apifyProxyCountry": "US"
+    }
+}

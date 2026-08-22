@@ -59,9 +59,9 @@ The `owner_response` object can include the response ID, title, text, language, 
 | `results_wanted`     | Integer | No       | `20`                          | Maximum number of review records to save. Minimum value is `1`.                                       |
 | `max_pages`          | Integer | No       | `5`                           | Maximum number of review pages to request. Each page can contain up to 50 reviews.                    |
 | `sort_by`            | String  | No       | `DATE`                        | Review order: `DATE`, `RATING`, `BEST_MATCH`, `HELPFUL_VOTES`, or `ML_SORTED`.                        |
-| `proxyConfiguration` | Object  | No       | Disabled                      | Optional Apify Proxy configuration for runs that need proxy support.                                  |
+| `proxyConfiguration` | Object  | No       | Apify Proxy enabled           | Proxy configuration used to keep and rotate browser-like sessions when Viator blocks a request.       |
 
-\* A product URL or product code is recommended. If neither is supplied, the Actor uses its prefilled sample product URL.
+\* Provide either a Viator product URL or a product code. The Store form includes a sample product URL for quick testing.
 
 ## Usage Examples
 

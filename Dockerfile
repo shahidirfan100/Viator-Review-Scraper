@@ -1,18 +1,14 @@
-FROM alpine:latest
+FROM apify/actor-node-playwright-chrome:22
 
-RUN apk add --no-cache nodejs npm ca-certificates
-
-RUN addgroup app && adduser app -G app -D
-WORKDIR /home/app
-USER app
-
-COPY --chown=app:app package*.json ./
+COPY --chown=myuser:myuser package*.json Dockerfile ./
 RUN npm --quiet set progress=false \
     && npm install --omit=dev --include=optional \
-    && node -e "import('impit').then(m => console.log('impit OK:', Object.keys(m)))" \
-    && rm -rf ~/.npm
+    && npm list --omit=dev --all \
+    && node --version \
+    && npm --version \
+    && rm -r ~/.npm
 
-COPY --chown=app:app . ./
+COPY --chown=myuser:myuser . ./
 
 ENV APIFY_LOG_LEVEL=INFO
 

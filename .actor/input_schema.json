@@ -1,72 +1,62 @@
 {
-  "title": "Viator Review Scraper",
-  "description": "Extract reviews from a Viator product page. Provide a Viator product URL or product code, then choose how many reviews to collect.",
-  "type": "object",
-  "schemaVersion": 1,
-  "properties": {
-    "startUrl": {
-      "title": "Viator product URL",
-      "type": "string",
-      "description": "A Viator product URL, for example a tour page ending in /d511-3731COLOSSEUM.",
-      "editor": "textfield",
-      "prefill": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM"
+    "title": "Viator Review Scraper",
+    "description": "Extract reviews from a Viator product page. Provide a Viator product URL or product code, then choose how many reviews to collect.",
+    "type": "object",
+    "schemaVersion": 1,
+    "properties": {
+        "startUrl": {
+            "title": "Viator product URL",
+            "type": "string",
+            "description": "A Viator product URL, for example a tour page ending in /d511-3731COLOSSEUM.",
+            "editor": "textfield",
+            "prefill": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM"
+        },
+        "product_code": {
+            "title": "Product code",
+            "type": "string",
+            "description": "Optional Viator product code. If provided, it overrides the code parsed from the URL.",
+            "editor": "textfield"
+        },
+        "results_wanted": {
+            "title": "Reviews wanted",
+            "type": "integer",
+            "description": "Maximum number of reviews to save.",
+            "minimum": 1,
+            "default": 20,
+            "prefill": 20,
+            "editor": "number"
+        },
+        "max_pages": {
+            "title": "Maximum pages",
+            "type": "integer",
+            "description": "Maximum review pages to request. Each page can contain up to 50 reviews.",
+            "minimum": 1,
+            "default": 5,
+            "prefill": 5,
+            "editor": "number"
+        },
+        "sort_by": {
+            "title": "Sort reviews by",
+            "type": "string",
+            "description": "Review sorting mode.",
+            "default": "DATE",
+            "prefill": "DATE",
+            "editor": "select",
+            "enum": ["DATE", "RATING", "BEST_MATCH", "HELPFUL_VOTES", "ML_SORTED"],
+            "enumTitles": ["Most recent", "Highest rated", "Best match", "Helpful votes", "Most useful"]
+        },
+        "proxyConfiguration": {
+            "title": "Proxy configuration",
+            "type": "object",
+            "description": "Apify Proxy is enabled by default so blocked Viator sessions can rotate during bounded recovery.",
+            "editor": "proxy",
+            "default": {
+                "useApifyProxy": true,
+                "apifyProxyGroups": ["RESIDENTIAL"],
+                "apifyProxyCountry": "US"
+            }
+        }
     },
-    "product_code": {
-      "title": "Product code",
-      "type": "string",
-      "description": "Optional Viator product code. If provided, it overrides the code parsed from the URL.",
-      "editor": "textfield"
-    },
-    "results_wanted": {
-      "title": "Reviews wanted",
-      "type": "integer",
-      "description": "Maximum number of reviews to save.",
-      "minimum": 1,
-      "default": 20,
-      "prefill": 20,
-      "editor": "number"
-    },
-    "max_pages": {
-      "title": "Maximum pages",
-      "type": "integer",
-      "description": "Maximum review pages to request. Each page can contain up to 50 reviews.",
-      "minimum": 1,
-      "default": 5,
-      "prefill": 5,
-      "editor": "number"
-    },
-    "sort_by": {
-      "title": "Sort reviews by",
-      "type": "string",
-      "description": "Review sorting mode.",
-      "default": "DATE",
-      "prefill": "DATE",
-      "editor": "select",
-      "enum": [
-        "DATE",
-        "RATING",
-        "BEST_MATCH",
-        "HELPFUL_VOTES",
-        "ML_SORTED"
-      ],
-      "enumTitles": [
-        "Most recent",
-        "Highest rated",
-        "Best match",
-        "Helpful votes",
-        "Most useful"
-      ]
-    },
-    "proxyConfiguration": {
-      "title": "Proxy configuration",
-      "type": "object",
-      "description": "Use Apify Proxy for reliable runs at scale.",
-      "editor": "proxy",
-      "default": {
-        "useApifyProxy": false
-      }
-    }
-  },
-  "required": [],
-  "additionalProperties": false
+    "required": [],
+    "additionalProperties": false
 }
