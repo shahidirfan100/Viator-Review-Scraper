@@ -13,11 +13,11 @@ const GRAPHQL_ENDPOINT = 'https://www.viator.com/graphql/';
 const VIATOR_HOME_URL = 'https://www.viator.com/';
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MILLIS = 45_000;
-const BROWSER_NAVIGATION_TIMEOUT_MILLIS = 90_000;
-const BROWSER_CHALLENGE_WAIT_MILLIS = 30_000;
+const BROWSER_NAVIGATION_TIMEOUT_MILLIS = 45_000;
+const BROWSER_CHALLENGE_WAIT_MILLIS = 12_000;
 const BROWSER_VIEWPORT = { width: 1920, height: 1080, deviceScaleFactor: 1 };
 const MAX_REQUEST_ATTEMPTS = 3;
-const MAX_BROWSER_SESSION_ATTEMPTS = 3;
+const MAX_BROWSER_SESSION_ATTEMPTS = 2;
 const SORT_VALUES = new Set(['DATE', 'RATING', 'BEST_MATCH', 'HELPFUL_VOTES', 'ML_SORTED']);
 const RATING_VALUES = new Set([1, 2, 3, 4, 5]);
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -568,10 +568,12 @@ async function createBrowserBackedSession(proxyConfiguration, referer, productCo
         resolveSuccessfulGraphQL = resolve;
     });
 
-    page.on('request', async (request) => {
+    page.on('request', (request) => {
         if (request.method() !== 'POST' || !isGraphQLRequestUrl(request.url())) return;
         try {
-            capturedHeaders = await request.allHeaders();
+            // Capture synchronously while the request is live so closing the
+            // browser after the final page cannot produce a late warning.
+            capturedHeaders = request.headers();
         } catch (error) {
             log.warning(`Could not capture live GraphQL headers: ${error.message}`);
         }
@@ -588,7 +590,9 @@ async function createBrowserBackedSession(proxyConfiguration, referer, productCo
 
     try {
         const response = await page.goto(referer, {
-            waitUntil: 'load',
+            // Viator's GraphQL request continues after DOMContentLoaded. Waiting
+            // for the full load event can stall on blocked third-party resources.
+            waitUntil: 'domcontentloaded',
             timeout: BROWSER_NAVIGATION_TIMEOUT_MILLIS,
         });
 
@@ -878,22 +882,20 @@ async function main() {
         let productTitle;
         let destinationName;
         let session;
+        let browserStartupFailed = false;
         try {
-            if (proxyConfiguration) {
-                session = await establishBrowserSession(proxyConfiguration, referer, target.productCode);
-            } else {
-                session = await createHttpSession(proxyConfiguration);
-            }
+            // Start with the verified desktop browser flow so the first GraphQL
+            // request has the product-page cookies and live browser headers.
+            session = await establishBrowserSession(proxyConfiguration, referer, target.productCode);
         } catch (error) {
+            browserStartupFailed = true;
             log.warning(
-                `Browser-backed session unavailable for ${target.productCode}: ${error.message}. Falling back to direct HTTP.`,
+                `Patchright startup unavailable for ${target.productCode}: ${error.message}. Falling back to direct HTTP.`,
             );
             try {
                 session = await createHttpSession(proxyConfiguration);
             } catch (httpError) {
-                log.warning(
-                    `Skipping product ${target.productCode}: could not create a session | ${httpError.message}`,
-                );
+                log.warning(`Skipping product ${target.productCode}: could not create a session | ${httpError.message}`);
                 continue;
             }
         }
@@ -912,8 +914,7 @@ async function main() {
 
         const fetchWithRecovery = async (payload, label, allowBrowserFallback = true) => {
             let lastError;
-            let httpRotations = 0;
-            const HTTP_ROTATIONS_BEFORE_BROWSER = 1;
+            let browserFallbackUsed = browserStartupFailed;
 
             for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt++) {
                 try {
@@ -921,6 +922,16 @@ async function main() {
                 } catch (error) {
                     lastError = error;
                     if (!error.retryable || attempt === MAX_REQUEST_ATTEMPTS) break;
+
+                    // A confirmed block is a session-reputation problem, not a reason
+                    // to hammer the same HTTP endpoint. Escalate once to the verified
+                    // desktop browser flow and transfer its live session state.
+                    if (error.blocked && allowBrowserFallback && !browserFallbackUsed && !session.browserBacked) {
+                        browserFallbackUsed = true;
+                        log.warning(`${label} was blocked; switching to a live desktop browser session.`);
+                        await rotateToBrowserSession(label);
+                        continue;
+                    }
 
                     const delayMillis = retryDelay(attempt, error.retryAfterMillis);
                     log.warning(
@@ -930,15 +941,9 @@ async function main() {
                         setTimeout(resolve, delayMillis);
                     });
 
-                    if (error.blocked && allowBrowserFallback) {
-                        if (!session.browserBacked && httpRotations < HTTP_ROTATIONS_BEFORE_BROWSER) {
-                            httpRotations++;
-                            await closeSession(session);
-                            session = await createHttpSession(proxyConfiguration);
-                        } else {
-                            await rotateToBrowserSession(label);
-                        }
-                    } else {
+                    // Keep retrying a browser-backed session with its cookies and
+                    // captured headers. For HTTP-only retries, use a fresh session.
+                    if (!session.browserBacked) {
                         await closeSession(session);
                         session = await createHttpSession(proxyConfiguration);
                     }
@@ -1057,11 +1062,18 @@ async function main() {
                     null,
                     0,
                 );
+                const hasReportedTotal = totalReviewCount !== null && totalReviewCount > 0;
+                const reachedReportedTotal = hasReportedTotal && offset + reviews.length >= totalReviewCount;
+                if (reviews.length < limit && hasReportedTotal && !reachedReportedTotal) {
+                    log.warning(
+                        `Short review page; continuing because more reviews were reported | product=${target.productCode} | page=${page} | received=${reviews.length} | requested=${limit} | reported_total=${totalReviewCount}`,
+                    );
+                }
+                const targetReached = totalSaved >= resultsWanted;
+                const pageBudgetExhausted = page >= maxPages;
                 if (
-                    reviews.length < limit ||
-                    (totalReviewCount !== null &&
-                        totalReviewCount > 0 &&
-                        offset + reviews.length >= totalReviewCount)
+                    (!hasReportedTotal && reviews.length < limit) ||
+                    (reachedReportedTotal && (targetReached || pageBudgetExhausted))
                 ) {
                     break;
                 }
