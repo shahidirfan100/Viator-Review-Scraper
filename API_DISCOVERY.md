@@ -46,3 +46,60 @@
 - The corrected order starts with a bounded real desktop Chrome session, because the known working flow loads the product page before its GraphQL XHR. That session loads the product page with no synthetic User-Agent or client-hint overrides, and its cookies plus captured API headers are transferred to the fast HTTP client on the exact same proxy session. If browser startup fails, the actor falls back to direct GraphQL without attempting a second browser bootstrap in the same target.
 - Requests remain sequential. Normal pacing is unchanged. Bounded backoff is used only after 408/425/429/5xx or an empty data envelope, and blocked browser bootstrap sessions rotate at most two times within the QA runtime budget.
 - No mobile browser or app endpoint was selected. Discovery found no verified mobile/app flow with equivalent fields and pagination, so sending guessed mobile headers would make the request less coherent.
+
+## Runtime Reliability Fixes (2026-09-30)
+
+- Root cause of the reported `saved=0` run: the desktop browser bootstrap failed with
+  `page.goto: net::ERR_TIMED_OUT`, and that error was classified as non-retryable, so the actor never
+  rotated the residential proxy session and never attempted a second bootstrap. It then fell back to
+  direct HTTP, which Viator DataDome answers with `403` for both the product summary and the reviews query.
+- `net::ERR_TIMED_OUT` and the other Chromium `net::ERR_*` connection failures are now treated as transient
+  network errors, so `establishBrowserSession` rotates to a fresh proxy session within the documented
+  two-attempt budget instead of aborting after one attempt.
+- The live-browser escalation is no longer permanently disabled by an earlier bootstrap failure. It is now
+  tracked per target (`browserEscalations`, capped at `MAX_BROWSER_SESSION_ATTEMPTS`) so a confirmed `403`
+  can still recover through a real desktop Chrome session, as the selected bounded recovery path requires.
+- The persistent-context launch was corrected to the documented high-security configuration
+  (`channel: 'chrome'`, `headless: false`, `viewport: null`) instead of an emulated fixed viewport, which
+  is an avoidable automation signal.
+- Viator's `reviewsDetailed` remains the source. It returns a merged Viator + Tripadvisor corpus
+  (`isProvidedByTripadvisor` per review, `reviewSummary(provider: ALL)`); the actor keeps querying Viator
+  directly rather than switching to a third-party endpoint, which would only return a subset of reviews.
+
+## Selected Source Update (2026-09-30): direct impit request
+
+The browser-first flow above is **superseded**. A live browser (Patchright + real Chrome, `headless: false`,
+residential proxy) reached the Viator product page but received a DataDome interstitial and `403` on the
+GraphQL XHR, so the browser path cannot be recovered by retrying. Direct HTTP testing of the same GraphQL
+endpoint found the TLS/header profile that DataDome accepts.
+
+Selected API (unchanged endpoint, new client):
+
+- Endpoint: `https://www.viator.com/graphql/` (POST, `operationName: ViatorProductReviews` / `ViatorProductSummary`)
+- Client: `impit` with `browser: 'firefox128'`, rotating to `browser: 'ios18'` on a block
+- Required headers: `content-type: application/json`, `apollographql-client-name: com.viator.orion-browser-prod`, `referer`
+- Pagination: `pagination: { limit, offset }`, verified with `limit=50` across 10 pages (500 reviews)
+- No browser, no cookie jar, and no `viator-*` / `sec-*` header overrides are required
+- Proxy: unchanged (Apify residential default); one proxy URL per session, fresh session on rotation
+
+impit profile matrix (same URL, same POST body, 3 attempts each):
+
+| impit `browser` | GraphQL status | Result |
+| --- | ---: | --- |
+| `firefox128` | 200 | `totalReviewCount=25686`, 50 reviews/page, 3/3 |
+| `firefox` | 200 | same, 3/3 |
+| `ios18` | 200 | same, 3/3 |
+| `firefox133` / `firefox135` / `firefox144` | 403 | DataDome JSON interstitial, 3/3 |
+| `chrome` / `chrome131` / `chrome142` | 403 | DataDome interstitial (product page and GraphQL) |
+| `okhttp` / `okhttp5` | 403 | DataDome captcha JSON |
+
+Notes:
+
+- DataDome gates on the TLS/header fingerprint, not on a required browser session: the accepted profiles
+  returned the same `reviewsDetailed` payload that the blocked Chrome flow could not obtain.
+- The product summary query returns `productCode`, title, `primaryDestination`, and `reviewSummary(provider: ALL)`
+  (count `25684`), confirming the endpoint and pagination are intact.
+- The actor no longer ships Patchright or a browser base image; `apify/actor-node:22` plus `impit` is sufficient.
+- Rejected alternative: the Tripadvisor `/data/graphql/ids` endpoint is reachable, but its listing for
+  `3731COLOSSEUM` (`d11449756`) returns only `7253` reviews versus Viator's `25686`, so it is a subset and
+  is not used.

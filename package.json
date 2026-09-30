@@ -14,9 +14,7 @@
     },
     "dependencies": {
         "apify": "^3.7.2",
-        "impit": "^0.14.3",
-        "patchright": "^1.62.1",
-        "tough-cookie": "^5.1.1"
+        "impit": "^0.14.5"
     },
     "devDependencies": {
         "@apify/eslint-config": "^2.0.0",
