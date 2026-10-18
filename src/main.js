@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -7,20 +6,61 @@ import { Actor, log } from 'apify';
 import { Impit } from 'impit';
 
 const GRAPHQL_ENDPOINT = 'https://www.viator.com/graphql/';
+const GRAPHQL_ORIGIN = 'https://www.viator.com';
 const VIATOR_HOME_URL = 'https://www.viator.com/';
+// Mirror of the input schema `startUrl` default so an empty run still has one deliberate
+// fallback. Keep this value identical to `.actor/input_schema.json`.
+const DEFAULT_START_URL =
+    'https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM';
+// Key of the server-rendered JSON blob embedded in every Viator page.
+const PRELOADED_DATA_KEY = '__PRELOADED_DATA__';
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MILLIS = 45_000;
-const MAX_REQUEST_ATTEMPTS = 3;
+const MAX_REQUEST_ATTEMPTS = 5;
+const MAX_PROFILE_DISCOVERY_ROUNDS = 2;
+// Upper bound on products resolved from one destination/attraction/category listing page.
+const MAX_LISTING_PRODUCTS = 10;
+const MAX_LISTING_PAGES = 3;
 const SORT_VALUES = new Set(['DATE', 'RATING', 'BEST_MATCH', 'HELPFUL_VOTES', 'ML_SORTED']);
 const RATING_VALUES = new Set([1, 2, 3, 4, 5]);
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
 const BLOCKED_BODY_PATTERN =
     /captcha-delivery|datadome|access denied|pardon our interruption|verify (?:that )?you are human/i;
 
-// Direct testing against www.viator.com/graphql/ (2026-09-30) showed DataDome accepts the impit
-// Firefox 128 and iOS 18 TLS/header profiles while it rejects every Chrome profile and the newer
-// Firefox 133/135/144 profiles with HTTP 403. Rotate between the two accepted profiles on a block.
-const IMPIT_BROWSER_PROFILES = ['firefox128', 'ios18'];
+// Viator's DataDome edge gates the GraphQL endpoint on the TLS/header fingerprint plus the
+// request shape. Direct testing (2026-10-18, Apify residential and datacenter proxies) found
+// these impit profiles reach the endpoint while every Chrome and okhttp profile is answered
+// with a DataDome 403. The actor rotates through the accepted profiles and, if they are all
+// blocked, re-probes every shipped impit profile so it heals automatically when impit adds
+// profiles or DataDome changes its accept list.
+const PREFERRED_BROWSER_PROFILES = ['firefox128', 'firefox', 'ios18'];
+
+// Full set of impit `browser` profiles. Used only for on-demand auto-discovery.
+const ALL_BROWSER_PROFILES = [
+    'chrome',
+    'chrome100',
+    'chrome101',
+    'chrome104',
+    'chrome107',
+    'chrome110',
+    'chrome116',
+    'chrome124',
+    'chrome125',
+    'chrome131',
+    'chrome136',
+    'chrome142',
+    'chrome151',
+    'firefox',
+    'firefox128',
+    'firefox133',
+    'firefox135',
+    'firefox144',
+    'okhttp',
+    'okhttp3',
+    'okhttp4',
+    'okhttp5',
+    'ios18',
+];
 
 const REVIEW_FIELDS = `
     totalReviewCount
@@ -150,10 +190,36 @@ function normalizeStartUrls(input) {
     return urls;
 }
 
+// Viator product codes are uppercase alphanumeric tokens (for example 3731COLOSSEUM, 6700P15).
+// Destination/attraction/category URLs reuse the `d<id>-<suffix>` path shape with non-product
+// suffixes such as `ttd`, `a758`, `g16-c56`, so those must not be mistaken for product codes.
+function isProductCode(code) {
+    if (!code || !/^[A-Za-z0-9_]{4,}$/.test(code)) return false;
+    if (/^a\d+$/i.test(code)) return false;
+    if (/^ttd$/i.test(code)) return false;
+    if (/^g\d+(-c\d+)?$/i.test(code)) return false;
+    if (/^c\d+$/i.test(code)) return false;
+    if (/^tag\d+$/i.test(code)) return false;
+    return /[0-9]/.test(code);
+}
+
+function isViatorUrl(value) {
+    try {
+        return /(^|\.)viator\.com$/i.test(new URL(String(value)).hostname);
+    } catch {
+        return false;
+    }
+}
+
 function extractProductCode(value) {
     if (!value) return null;
     const text = String(value).trim();
-    if (/^[A-Z0-9_-]{4,}$/i.test(text) && !/^https?:\/\//i.test(text)) return text.toUpperCase();
+
+    // A bare, non-URL token is only a product code when it actually looks like one.
+    if (!/^https?:\/\//i.test(text)) {
+        const code = text.toUpperCase();
+        return isProductCode(code) ? code : null;
+    }
 
     let url;
     try {
@@ -161,61 +227,148 @@ function extractProductCode(value) {
     } catch {
         return null;
     }
-    if (!/(^|\.)viator\.com$/i.test(url.hostname)) return null;
+    if (!isViatorUrl(text)) return null;
 
-    let queryCode;
     for (const [key, candidate] of url.searchParams.entries()) {
         if (['productcode', 'product_code'].includes(key.toLowerCase())) {
-            queryCode = candidate;
-            break;
+            const code = candidate.trim().toUpperCase();
+            if (isProductCode(code)) return code;
         }
     }
-    if (queryCode) return queryCode.trim().toUpperCase();
 
-    const pathMatch = url.pathname.match(/\/d\d+-([^/?#]+)/i);
-    if (pathMatch) {
-        let pathCode = pathMatch[1];
-        try {
-            pathCode = decodeURIComponent(pathCode);
-        } catch {
-            // Keep the raw path segment; validation below will reject unsafe values.
+    // Product pages are shaped like /tours/<city>/<slug>/d<dest>-<code>.
+    if (/\/tours\//i.test(url.pathname)) {
+        const pathMatch = url.pathname.match(/\/d\d+-([^/?#]+)/i);
+        if (pathMatch) {
+            let pathCode = pathMatch[1];
+            try {
+                pathCode = decodeURIComponent(pathCode);
+            } catch {
+                // Keep the raw path segment; validation below rejects unsafe values.
+            }
+            const code = pathCode.trim().toUpperCase();
+            if (isProductCode(code)) return code;
         }
-        pathCode = pathCode.trim();
-        return /^[A-Z0-9_-]{4,}$/i.test(pathCode) ? pathCode.toUpperCase() : null;
     }
-
-    const lastSegment = url.pathname.split('/').filter(Boolean).pop();
-    if (lastSegment && /^[A-Z0-9_-]{4,}$/i.test(lastSegment)) return lastSegment.toUpperCase();
 
     return null;
+}
+
+// A Viator tour product URL always lives under `/tours/`. Treat any such URL as a single product
+// page so it is never mistaken for a destination/attraction/search listing.
+function isProductPageUrl(value) {
+    if (extractProductCode(value)) return true;
+    try {
+        return /\/tours\//i.test(new URL(String(value)).pathname);
+    } catch {
+        return false;
+    }
+}
+
+// Split supplied start URLs into tour product URLs and listing URLs (destination, attraction,
+// category, or search pages) that must be resolved to products before reviews can be read.
+function partitionStartUrls(input) {
+    const productUrls = [];
+    const listingUrls = [];
+    for (const startUrl of normalizeStartUrls(input)) {
+        if (isProductPageUrl(startUrl)) productUrls.push(startUrl);
+        else listingUrls.push(startUrl);
+    }
+    return { productUrls, listingUrls };
+}
+
+function toSafeHref(value) {
+    try {
+        return new URL(value).href;
+    } catch {
+        return VIATOR_HOME_URL;
+    }
 }
 
 function buildProductTargets(input) {
     const productCodeInput = getInputValue(input, 'product_code', 'productCode');
     const directProductCode = extractProductCode(productCodeInput);
-    const startUrls = normalizeStartUrls(input);
-    const productTargets = startUrls
-        .map((productUrl) => {
-            const urlProductCode = extractProductCode(productUrl);
-            return {
-                productUrl: urlProductCode
-                    ? (() => {
-                        try {
-                            return new URL(productUrl).href;
-                        } catch {
-                            return VIATOR_HOME_URL;
-                        }
-                    })()
-                    : VIATOR_HOME_URL,
-                productCode: directProductCode || urlProductCode,
-            };
-        })
+
+    // The product code is an explicit override. When supplied, it is authoritative and the
+    // startUrl field (including its schema default) must not leak into the run.
+    if (directProductCode) {
+        return [{ productUrl: VIATOR_HOME_URL, productCode: directProductCode }];
+    }
+
+    const { productUrls, listingUrls } = partitionStartUrls(input);
+    const targets = productUrls
+        .map((productUrl) => ({ productUrl: toSafeHref(productUrl), productCode: extractProductCode(productUrl) }))
         .filter((target) => target.productCode);
 
-    if (!productTargets.length && directProductCode) {
-        productTargets.push({ productUrl: VIATOR_HOME_URL, productCode: directProductCode });
+    if (targets.length) return targets;
+    // A supplied product/listing URL that resolves to nothing is caller error and must not
+    // silently fall back to the schema default product.
+    if (productUrls.length || listingUrls.length) return [];
+
+    // No search input at all: use the deliberate default that mirrors the schema default.
+    const fallbackProductCode = extractProductCode(DEFAULT_START_URL);
+    return fallbackProductCode
+        ? [{ productUrl: DEFAULT_START_URL, productCode: fallbackProductCode }]
+        : [];
+}
+
+// Find and parse the server-rendered `__PRELOADED_DATA__` JSON that every Viator page embeds.
+function extractEmbeddedJson(html) {
+    if (typeof html !== 'string' || !html) return null;
+    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((match) => match[1]);
+    for (const script of scripts) {
+        if (!script.includes('__PRELOADED_DATA__') && !script.includes('productList')) continue;
+        const start = script.indexOf('{');
+        if (start === -1) continue;
+        try {
+            return JSON.parse(script.slice(start));
+        } catch {
+            // Fall through to the next candidate script.
+        }
     }
-    return productTargets;
+    return null;
+}
+
+// Pull product targets out of a Viator listing page (destination, attraction, category, or
+// search). The embedded preloaded product list is the primary source; URL and productCode regexes
+// are fallbacks for pages that render products in markup only.
+function extractProductsFromHtml(html) {
+    if (typeof html !== 'string' || !html) return [];
+    const results = [];
+    const seen = new Set();
+    const add = (code, productUrl) => {
+        const upper = String(code || '').toUpperCase();
+        if (!isProductCode(upper) || seen.has(upper)) return;
+        seen.add(upper);
+        const href = productUrl || VIATOR_HOME_URL;
+        results.push({ productCode: upper, productUrl: toSafeHref(href) });
+    };
+
+    const preloaded = extractEmbeddedJson(html);
+    const products = preloaded?.[PRELOADED_DATA_KEY]?.pageModel?.productList?.products;
+    if (Array.isArray(products)) {
+        for (const product of products) {
+            const url = product?.url ? new URL(product.url, GRAPHQL_ORIGIN).href : null;
+            add(product?.code, url);
+        }
+    }
+
+    for (const match of html.matchAll(/\/tours\/[^"'\s\\]*?\/d\d+-([A-Za-z0-9_]+)/g)) {
+        add(match[1], `https://www.viator.com${match[0]}`);
+    }
+    for (const match of html.matchAll(/"productCode"\s*:\s*"([A-Za-z0-9_]+)"/g)) {
+        add(match[1], null);
+    }
+    return results;
+}
+
+// The DataDome interstitial is a very small page; normal Viator pages are hundreds of kilobytes
+// and legitimately reference DataDome in their own scripts, so length is used to avoid a false
+// positive when scanning page HTML.
+function isBlockedHtml(status, html) {
+    if (status === 403 || status === 429) return true;
+    if (typeof html !== 'string') return false;
+    return /geo\.captcha-delivery\.com|captcha-delivery\.com\/interstitial/i.test(html) && html.length < 20_000;
 }
 
 function createReviewQuery({ sortBy, rating, searchQuery }) {
@@ -474,6 +627,158 @@ async function createHttpSession(proxyConfiguration, browserProfile) {
     return { client, proxyUrl, proxySessionId, browserProfile };
 }
 
+function sleep(millis) {
+    return new Promise((resolve) => {
+        setTimeout(resolve, millis);
+    });
+}
+
+// Probe a single impit browser profile with a minimal, read-only GraphQL request.
+async function probeBrowserProfile(proxyConfiguration, browserProfile, productCode, referer) {
+    let session;
+    try {
+        session = await createHttpSession(proxyConfiguration, browserProfile);
+    } catch {
+        return false;
+    }
+    try {
+        const data = await fetchGraphQL(
+            session,
+            {
+                operationName: 'ViatorProductReviews',
+                query: createReviewQuery({ sortBy: 'DATE', rating: null, searchQuery: '' }),
+                variables: { productCode, limit: 1, offset: 0 },
+            },
+            referer,
+        );
+        return isRecord(getCaseInsensitiveField(data, 'reviewsDetailed'));
+    } catch {
+        return false;
+    }
+}
+
+// Re-probe every shipped impit profile and return the ones the endpoint accepts. This is the
+// self-healing step: it lets the actor recover when DataDome starts rejecting the known
+// profiles or when impit adds a new accepted profile.
+async function discoverBrowserProfiles(proxyConfiguration, knownProfiles, productCode, referer) {
+    const known = new Set(knownProfiles);
+    const accepted = [];
+    for (const browserProfile of ALL_BROWSER_PROFILES) {
+        if (known.has(browserProfile)) continue;
+        if (await probeBrowserProfile(proxyConfiguration, browserProfile, productCode, referer)) {
+            accepted.push(browserProfile);
+            log.info(`Auto-heal: impit browser profile "${browserProfile}" is accepted by the endpoint.`);
+        }
+    }
+    return accepted;
+}
+
+// Owns the impit client/profile for one product target: creates the initial session, rotates to
+// the next accepted profile plus a fresh proxy session on a block, and escalates to full profile
+// discovery when every known profile has been rejected.
+function createSessionManager({ proxyConfiguration, productCode, referer }) {
+    let profiles = [...PREFERRED_BROWSER_PROFILES];
+    let profileIndex = 0;
+    let discoveryRounds = 0;
+    let session = null;
+
+    const connect = async () => {
+        session = await createHttpSession(proxyConfiguration, profiles[profileIndex]);
+    };
+
+    const refresh = async () => {
+        session = await createHttpSession(proxyConfiguration, profiles[profileIndex]);
+    };
+
+    const rotate = async (label) => {
+        profileIndex += 1;
+        if (profileIndex >= profiles.length) {
+            profileIndex = 0;
+            if (discoveryRounds < MAX_PROFILE_DISCOVERY_ROUNDS) {
+                discoveryRounds += 1;
+                const discovered = await discoverBrowserProfiles(proxyConfiguration, profiles, productCode, referer);
+                if (discovered.length) {
+                    profiles = [...profiles, ...discovered];
+                    profileIndex = profiles.length - discovered.length;
+                }
+            }
+        }
+        const browserProfile = profiles[profileIndex];
+        log.warning(
+            `${label} was blocked; rotating to impit browser profile "${browserProfile}" with a fresh proxy session.`,
+        );
+        session = await createHttpSession(proxyConfiguration, browserProfile);
+    };
+
+    return { connect, refresh, rotate, current: () => session };
+}
+
+// Load a Viator listing (destination, attraction, category, or search) page and return the
+// products it links to. Uses the same accepted impit profiles as the GraphQL calls, rotating on
+// a block. Returns an empty list when every profile fails.
+async function fetchListingHtml(session, url) {
+    const response = await session.client.fetch(url, {
+        headers: { accept: 'text/html,application/xhtml+xml' },
+        timeout: REQUEST_TIMEOUT_MILLIS,
+    });
+    const text = await response.text();
+    return { status: response.status, text };
+}
+
+async function loadListingProducts(session, listingUrl) {
+    const first = await fetchListingHtml(session, listingUrl);
+    if (isBlockedHtml(first.status, first.text)) return null;
+
+    const collected = [];
+    const seen = new Set();
+    const addAll = (products) => {
+        for (const product of products) {
+            if (!product.productCode || seen.has(product.productCode)) continue;
+            seen.add(product.productCode);
+            collected.push(product);
+        }
+    };
+    addAll(extractProductsFromHtml(first.text));
+
+    const template = extractEmbeddedJson(first.text)?.[PRELOADED_DATA_KEY]?.pageModel?.paginationURLTemplate;
+    for (let page = 2; template && collected.length < MAX_LISTING_PRODUCTS && page <= MAX_LISTING_PAGES; page++) {
+        const pageUrl = `${GRAPHQL_ORIGIN}${template.replace('{page}', String(page))}`;
+        const next = await fetchListingHtml(session, pageUrl);
+        if (isBlockedHtml(next.status, next.text)) break;
+        const before = collected.length;
+        addAll(extractProductsFromHtml(next.text));
+        if (collected.length === before) break;
+    }
+    return collected;
+}
+
+async function resolveListingTargets(proxyConfiguration, listingUrl) {
+    for (const browserProfile of PREFERRED_BROWSER_PROFILES) {
+        let session;
+        try {
+            session = await createHttpSession(proxyConfiguration, browserProfile);
+        } catch {
+            continue;
+        }
+        try {
+            const products = await loadListingProducts(session, listingUrl);
+            if (products === null) {
+                log.warning(`Listing page ${listingUrl} was blocked with profile "${browserProfile}".`);
+                continue;
+            }
+            if (products.length) {
+                log.info(`Resolved ${products.length} product(s) from listing page ${listingUrl}.`);
+                return products.slice(0, MAX_LISTING_PRODUCTS);
+            }
+            log.warning(`Listing page ${listingUrl} contained no recognizable products.`);
+            return [];
+        } catch (error) {
+            log.warning(`Listing request for ${listingUrl} failed with profile "${browserProfile}": ${error.message}`);
+        }
+    }
+    return [];
+}
+
 async function fetchGraphQL(session, payload, referer) {
     let response;
     try {
@@ -482,6 +787,11 @@ async function fetchGraphQL(session, payload, referer) {
             headers: {
                 'content-type': 'application/json',
                 'apollographql-client-name': 'com.viator.orion-browser-prod',
+                // Apollo Server CSRF prevention rejects the operation without a non-simple
+                // header; `origin` plus `apollo-require-preflight` matches the browser XHR and
+                // is what lifts the DataDome 403 for the accepted profiles.
+                origin: GRAPHQL_ORIGIN,
+                'apollo-require-preflight': 'true',
                 referer,
             },
             body: JSON.stringify(payload),
@@ -559,15 +869,7 @@ async function fetchGraphQL(session, payload, referer) {
 
 async function main() {
     const runtimeInput = (await Actor.getInput()) || {};
-    let input = isRecord(runtimeInput) ? runtimeInput : {};
-    if (!Actor.isAtHome() && Object.keys(runtimeInput).length === 0) {
-        try {
-            const localInput = JSON.parse(await readFile('INPUT.json', 'utf8'));
-            input = isRecord(localInput) ? localInput : {};
-        } catch {
-            input = {};
-        }
-    }
+    const input = isRecord(runtimeInput) ? runtimeInput : {};
     const resultsWanted = normalizeNumber(getInputValue(input, 'results_wanted', 'resultsWanted'), 20, 1);
     const maxPages = normalizeNumber(getInputValue(input, 'max_pages', 'maxPages'), 5, 1);
     const sortBy = normalizeSortBy(getInputValue(input, 'sort_by', 'sortBy'));
@@ -579,14 +881,6 @@ async function main() {
     const searchQuery = typeof searchQueryInput === 'string' ? searchQueryInput.trim() : '';
     const proxyConfigurationValue = getInputValue(input, 'proxyConfiguration', 'proxy_configuration');
     const proxyConfigurationInput = isRecord(proxyConfigurationValue) ? proxyConfigurationValue : null;
-
-    const productTargets = buildProductTargets(input);
-
-    if (!productTargets.length) {
-        throw new Error(
-            'No valid Viator product code found. Provide a Viator product URL like /d511-3731COLOSSEUM or a product_code.',
-        );
-    }
 
     const shouldUseProxy =
         Boolean(proxyConfigurationInput?.useApifyProxy) ||
@@ -609,6 +903,25 @@ async function main() {
     if (shouldUseProxy && !proxyConfiguration) {
         log.info('Local run: skipping Apify Proxy because the actor is not running on Apify.');
     }
+
+    const productTargets = buildProductTargets(input);
+    if (!productTargets.length) {
+        const { listingUrls } = partitionStartUrls(input);
+        for (const listingUrl of listingUrls) {
+            const resolved = await resolveListingTargets(proxyConfiguration, listingUrl);
+            for (const link of resolved) {
+                productTargets.push(link);
+            }
+        }
+    }
+
+    if (!productTargets.length) {
+        throw new Error(
+            'No Viator review target found. Provide a tour product URL like /tours/.../d511-3731COLOSSEUM, '
+                + 'a product_code, or a destination/attraction page that lists tours.',
+        );
+    }
+
     log.info(
         `Start run | products=${productTargets.length} | target=${resultsWanted} | max_pages=${maxPages} | sort=${sortBy}`,
     );
@@ -624,30 +937,25 @@ async function main() {
         const referer = target.productUrl.startsWith('http') ? target.productUrl : VIATOR_HOME_URL;
         let productTitle;
         let destinationName;
-        let profileIndex = 0;
-        let session;
+
+        const sessionManager = createSessionManager({
+            proxyConfiguration,
+            productCode: target.productCode,
+            referer,
+        });
         try {
-            session = await createHttpSession(proxyConfiguration, IMPIT_BROWSER_PROFILES[profileIndex]);
+            await sessionManager.connect();
         } catch (error) {
             log.warning(`Skipping product ${target.productCode}: could not create a session | ${error.message}`);
             continue;
         }
-
-        const rotateSession = async (label) => {
-            profileIndex = (profileIndex + 1) % IMPIT_BROWSER_PROFILES.length;
-            const nextProfile = IMPIT_BROWSER_PROFILES[profileIndex];
-            log.warning(
-                `${label} was blocked; rotating to impit browser profile "${nextProfile}" with a fresh proxy session.`,
-            );
-            session = await createHttpSession(proxyConfiguration, nextProfile);
-        };
 
         const fetchWithRecovery = async (payload, label) => {
             let lastError;
 
             for (let attempt = 1; attempt <= MAX_REQUEST_ATTEMPTS; attempt++) {
                 try {
-                    return await fetchGraphQL(session, payload, referer);
+                    return await fetchGraphQL(sessionManager.current(), payload, referer);
                 } catch (error) {
                     lastError = error;
                     if (!error.retryable || attempt === MAX_REQUEST_ATTEMPTS) break;
@@ -655,7 +963,7 @@ async function main() {
                     // A confirmed block is a fingerprint/session problem. Rotate to the next
                     // accepted impit browser profile and a fresh proxy session.
                     if (error.blocked) {
-                        await rotateSession(label);
+                        await sessionManager.rotate(label);
                         continue;
                     }
 
@@ -663,10 +971,8 @@ async function main() {
                     log.warning(
                         `${label} temporarily failed | attempt=${attempt}/${MAX_REQUEST_ATTEMPTS} | ${error.message}`,
                     );
-                    await new Promise((resolve) => {
-                        setTimeout(resolve, delayMillis);
-                    });
-                    session = await createHttpSession(proxyConfiguration, IMPIT_BROWSER_PROFILES[profileIndex]);
+                    await sleep(delayMillis);
+                    await sessionManager.refresh();
                 }
             }
             throw lastError;
@@ -796,10 +1102,26 @@ async function main() {
         }
     }
 
+    if (totalSaved === 0) {
+        throw new Error(
+            'No reviews were extracted. Confirm the Viator URL points to a tour product page or a listing '
+                + 'page with bookable products, and that the run uses a working proxy.',
+        );
+    }
+
     log.info(`Done | saved=${totalSaved}`);
 }
 
-export { buildProductTargets, extractProductCode, normalizeNumber, normalizeSortBy, normalizeStartUrls };
+export {
+    buildProductTargets,
+    extractEmbeddedJson,
+    extractProductCode,
+    extractProductsFromHtml,
+    normalizeNumber,
+    normalizeSortBy,
+    normalizeStartUrls,
+    partitionStartUrls,
+};
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolvePath(process.argv[1])).href) {
     try {

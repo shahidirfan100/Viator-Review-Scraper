@@ -5,16 +5,17 @@
     "schemaVersion": 1,
     "properties": {
         "startUrl": {
-            "title": "Viator product URL",
+            "title": "Viator URL",
             "type": "string",
-            "description": "A Viator product URL, for example a tour page ending in /d511-3731COLOSSEUM.",
+            "description": "A Viator URL. Accepts a tour product page (ending in /d511-3731COLOSSEUM), a destination page (/Venice/d522-ttd), an attraction page (/Venice-attractions/St-Marks-Basilica/d522-a758), or a search page. Listing pages are resolved to the tours they show.",
             "editor": "textfield",
+            "default": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM",
             "prefill": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM"
         },
         "product_code": {
             "title": "Product code",
             "type": "string",
-            "description": "Optional Viator product code. If provided, it overrides the code parsed from the URL.",
+            "description": "Optional Viator product code. When provided it is used on its own and the Viator product URL field is ignored.",
             "editor": "textfield"
         },
         "results_wanted": {
@@ -23,7 +24,6 @@
             "description": "Maximum number of reviews to save.",
             "minimum": 1,
             "default": 20,
-            "prefill": 20,
             "editor": "number"
         },
         "max_pages": {
@@ -32,7 +32,6 @@
             "description": "Maximum review pages to request. Each page can contain up to 50 reviews.",
             "minimum": 1,
             "default": 5,
-            "prefill": 5,
             "editor": "number"
         },
         "sort_by": {
@@ -40,7 +39,6 @@
             "type": "string",
             "description": "Review sorting mode.",
             "default": "DATE",
-            "prefill": "DATE",
             "editor": "select",
             "enum": ["DATE", "RATING", "BEST_MATCH", "HELPFUL_VOTES", "ML_SORTED"],
             "enumTitles": ["Most recent", "Highest rated", "Best match", "Helpful votes", "Most useful"]

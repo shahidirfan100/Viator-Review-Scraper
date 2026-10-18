@@ -1,105 +1,129 @@
 ## Selected API
 
 - Endpoint: `https://www.viator.com/graphql/`
-- Method: `POST`
-- Auth: None
-- Required headers: `content-type: application/json`, `referer`, `apollographql-client-name: com.viator.orion-browser-prod`
-- Pagination: `pagination: { limit, offset }`
-- Product identifier: Viator product code parsed from URLs such as `/d511-3731COLOSSEUM`
-- Selected query: `reviewsDetailed(productCode, provider: VIATOR, pagination, sortBy, includes, excludes, searchQuery)`
-- Fields available: review id, reviewer, reviewer id, title, body text, locale, published date, rating, helpful votes, party type, Tripadvisor source flag, machine-translation flag, photos, owner response, total review count, search metadata
-- Field count: 20+ review fields, compared with 0 Viator fields in the previous Remote.co actor
+- Method: `POST` (JSON, `operationName` + `query` + `variables`)
+- Auth: none (public), but the request must look like the site's own same-origin XHR
+- Required headers:
+    - `content-type: application/json`
+    - `apollographql-client-name: com.viator.orion-browser-prod`
+    - `apollo-require-preflight: true`
+    - `origin: https://www.viator.com`
+    - `referer: <the Viator product URL>`
+- Pagination: `reviewsDetailed(... pagination: { limit, offset } ...)`, `limit` verified up to 50
+- Product identifier: Viator product code parsed from a URL such as `/d511-3731COLOSSEUM`, or supplied directly
+- Queries used:
+    - `ViatorProductReviews` — `reviewsDetailed(productCode, provider: VIATOR, pagination, sortBy, includes, excludes, searchQuery)`
+    - `ViatorProductSummary` — `product(productCode) { title, canonicalName, primaryDestination, reviewSummary }`
+- Fields available: review id, reviewer name/id, title, body text, locale, published date, rating, helpful votes, party type, Tripadvisor source flag, machine-translation flag, photos (thumbnail + full size), owner response, total review count
 
-## Candidate Matrix
+## Root cause of the previous no-data run (2026-10-18)
 
-| Candidate                                             | Header profile                                                                            |                                          Status/body |                                      Fields | Pagination                     | Decision                                           |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------: | ------------------------------------------: | ------------------------------ | -------------------------------------------------- |
-| Public product page HTML                              | impit Chrome                                                                              |                            403 DataDome interstitial |                                           0 | N/A                            | Rejected as primary source                         |
-| Browser-loaded product page                           | Playwright browser                                                                        |                                  200 after challenge | Product metadata and embedded GraphQL query | Not a direct extraction source | Used only to discover API                          |
-| `/api/reviews?productCode=3731COLOSSEUM`              | Desktop HTTP                                                                              |                                     403 captcha JSON |                                           0 | Unknown                        | Rejected                                           |
-| `/api/products/3731COLOSSEUM/reviews`                 | Desktop HTTP                                                                              |                                     403 captcha JSON |                                           0 | Unknown                        | Rejected                                           |
-| Official partner `/reviews/product`                   | Official docs                                                                             |                     Requires partner API credentials |                                        Rich | `start/count`                  | Rejected for URL-only actor                        |
-| Public GraphQL `reviewsDetailed` without page session | Desktop-shaped JSON POST                                                                  | Previously 200; now intermittently 403 DataDome JSON |                            20+ when allowed | `limit/offset`                 | Selected fast path; never treated as the only flow |
-| HTTP product-page bootstrap then `/graphql/`          | Impersonated desktop HTTP, rotating proxy session                                         |        403 interstitial on all 3 production attempts |                                           0 | N/A                            | Rejected; this caused the reported no-data run     |
-| Desktop product page then `/graphql/`                 | Real Chrome navigation, cookies and captured same-session XHR headers; one proxy identity |           200 JSON in the known working browser flow |                                         20+ | `limit/offset`                 | Selected bounded recovery path                     |
+The shipped actor sent `content-type`, `apollographql-client-name`, and `referer` but **not**
+`origin` and **not** `apollo-require-preflight`. Viator's edge rejects that shape with a DataDome
+`403` (`{"url":"https://geo.captcha-delivery.com/..."}`) on every impit profile, so the actor
+saved `0` reviews and rotated profiles forever without recovering.
 
-## Notes
+Adding `origin: https://www.viator.com` plus `apollo-require-preflight: true` (the same headers the
+site's own browser XHR sends) lifts the block. This is a request-shape problem, not a rate limit,
+not an empty payload, and not a proxy problem.
 
-- URLScan search for broad `viator.com` returned many unrelated public scans and no useful scan for the target product URL.
-- The browser page exposed `__PRELOADED_DATA__.configuration.graphQL.gatewayUrl` as `https://www.viator.com/graphql/`.
-- The shipped client bundle exposed the full reviews loader with `reviewsPagination: { limit, offset }` and sort values `DATE`, `RATING`, `BEST_MATCH`, `HELPFUL_VOTES`, and `ML_SORTED`.
-- A direct GraphQL POST with `sortBy: DATE` returned 25,116 total reviews for `3731COLOSSEUM` and supported page sizes up to at least 100 in local testing.
-- Endpoint score: JSON response +30, more than 15 useful fields +25, no partner credentials +20, pagination +15, and complete review-data match +10 = **100/100**.
+## Header variant matrix (firefox128, residential US proxy, same POST body)
 
-## Current Browser-Flow Comparison (2026-08-22)
+| Header set | Result |
+| --- | --- |
+| `content-type` + `apollographql-client-name` + `referer` (previous actor) | `403` DataDome |
+| `referer` only | `403` DataDome |
+| `origin` only | `200` |
+| `apollo-require-preflight` only | `200` |
+| `apollographql-client-name` only | `200` |
+| `origin` + `apollo-require-preflight` + `apollographql-client-name` + `referer` (selected) | `200` |
 
-- A known successful desktop Chrome capture loads the Viator product page before its same-origin `POST https://www.viator.com/graphql/` XHR. A later HTTP-only imitation of that navigation returned 403 on all three production proxy sessions, so HTTP page bootstrap is not a valid prerequisite.
-- The working XHR uses `accept: */*`, `accept-language: en`, `content-type: application/json`, the product-page `referer`, and `apollographql-client-name: com.viator.orion-browser-prod`. The actor explicitly uses XHR/fetch metadata (`sec-fetch-dest: empty`, `sec-fetch-mode: cors`, `sec-fetch-site: same-origin`) instead of navigation metadata inherited from an impersonated browser profile.
-- It also carries stable per-session headers: `viator-visit-id`, `viator-currency: USD`, `viator-device: DESKTOP`, `viator-is-bot: false`, `viator-persistent-cookie-id`, `viator-pos: WEB`, `viator-platform: WEB`, `viator-visitor-ref`, and `x-datadome-clientid` when a DataDome cookie exists.
-- The persistent header value matches the page's `x-viator-tapersistentcookie` cookie. The DataDome client header matches the active browser session rather than a reusable hardcoded value.
-- The working capture did not send an `Origin` header. Chromium supplied a coherent desktop User-Agent and client hints; recovery reuses those captured values with the associated cookies instead of inventing them. No mobile/app endpoint or header profile was observed.
-- The endpoint and body pagination remain valid: `/graphql/`, `reviewsDetailed`, and `pagination: { limit, offset }`. The request payload now includes the named `operationName`, as Apollo browser requests do.
-- The actor's `Impit` instance had no cookie jar; `impit` is stateless unless one is explicitly provided. This discarded all response cookies and made the GraphQL call unrelated to any page session.
-- Local direct tests returned DataDome 403 responses for the page and GraphQL endpoint with both the old minimal headers and expanded browser-fetch headers. This identifies blocking/session reputation, not rate limiting, empty GraphQL data, concurrency, or normal request pacing, as the observed failure.
-- HTTP 200 responses that lack a GraphQL `data` object are treated as temporary empty responses and retried within the same fixed request budget.
-- Pagination does not treat a short page as final when `totalReviewCount` reports more records. It continues within the configured page budget and makes a bounded follow-up request when deduplication leaves the requested target unmet; an empty page ends the run.
-- The corrected order starts with a bounded real desktop Chrome session, because the known working flow loads the product page before its GraphQL XHR. That session loads the product page with no synthetic User-Agent or client-hint overrides, and its cookies plus captured API headers are transferred to the fast HTTP client on the exact same proxy session. If browser startup fails, the actor falls back to direct GraphQL without attempting a second browser bootstrap in the same target.
-- Requests remain sequential. Normal pacing is unchanged. Bounded backoff is used only after 408/425/429/5xx or an empty data envelope, and blocked browser bootstrap sessions rotate at most two times within the QA runtime budget.
-- No mobile browser or app endpoint was selected. Discovery found no verified mobile/app flow with equivalent fields and pagination, so sending guessed mobile headers would make the request less coherent.
+The selected set matches a real same-origin XHR and is the most coherent request, so it is used for
+every call.
 
-## Runtime Reliability Fixes (2026-09-30)
+## impit profile matrix (selected headers, residential US proxy, same POST body)
 
-- Root cause of the reported `saved=0` run: the desktop browser bootstrap failed with
-  `page.goto: net::ERR_TIMED_OUT`, and that error was classified as non-retryable, so the actor never
-  rotated the residential proxy session and never attempted a second bootstrap. It then fell back to
-  direct HTTP, which Viator DataDome answers with `403` for both the product summary and the reviews query.
-- `net::ERR_TIMED_OUT` and the other Chromium `net::ERR_*` connection failures are now treated as transient
-  network errors, so `establishBrowserSession` rotates to a fresh proxy session within the documented
-  two-attempt budget instead of aborting after one attempt.
-- The live-browser escalation is no longer permanently disabled by an earlier bootstrap failure. It is now
-  tracked per target (`browserEscalations`, capped at `MAX_BROWSER_SESSION_ATTEMPTS`) so a confirmed `403`
-  can still recover through a real desktop Chrome session, as the selected bounded recovery path requires.
-- The persistent-context launch was corrected to the documented high-security configuration
-  (`channel: 'chrome'`, `headless: false`, `viewport: null`) instead of an emulated fixed viewport, which
-  is an avoidable automation signal.
-- Viator's `reviewsDetailed` remains the source. It returns a merged Viator + Tripadvisor corpus
-  (`isProvidedByTripadvisor` per review, `reviewSummary(provider: ALL)`); the actor keeps querying Viator
-  directly rather than switching to a third-party endpoint, which would only return a subset of reviews.
+| impit `browser` | Result |
+| --- | --- |
+| `firefox` | `200` |
+| `firefox128` | `200` |
+| `ios18` | `200` |
+| `chrome`, `chrome100`–`chrome151` | `403` DataDome |
+| `firefox133`, `firefox135`, `firefox144` | `403` DataDome |
+| `okhttp`, `okhttp3`, `okhttp4`, `okhttp5` | `403` DataDome |
 
-## Selected Source Update (2026-09-30): direct impit request
+Rotable accepted profiles: **`firefox128`, `firefox`, `ios18`**. The actor still ships the full
+list and re-probes it on demand (auto-healing) in case the accept list changes.
 
-The browser-first flow above is **superseded**. A live browser (Patchright + real Chrome, `headless: false`,
-residential proxy) reached the Viator product page but received a DataDome interstitial and `403` on the
-GraphQL XHR, so the browser path cannot be recovered by retrying. Direct HTTP testing of the same GraphQL
-endpoint found the TLS/header profile that DataDome accepts.
+## Proxy matrix (firefox128, selected headers)
 
-Selected API (unchanged endpoint, new client):
+| Proxy group | Result |
+| --- | --- |
+| `RESIDENTIAL` (country US) | `200` |
+| `BUYPROXIES94952` (US datacenter) | `200` |
+| `StaticUS3` | `403` |
 
-- Endpoint: `https://www.viator.com/graphql/` (POST, `operationName: ViatorProductReviews` / `ViatorProductSummary`)
-- Client: `impit` with `browser: 'firefox128'`, rotating to `browser: 'ios18'` on a block
-- Required headers: `content-type: application/json`, `apollographql-client-name: com.viator.orion-browser-prod`, `referer`
-- Pagination: `pagination: { limit, offset }`, verified with `limit=50` across 10 pages (500 reviews)
-- No browser, no cookie jar, and no `viator-*` / `sec-*` header overrides are required
-- Proxy: unchanged (Apify residential default); one proxy URL per session, fresh session on rotation
+DataDome also blocks a share of individual residential IPs on a first try even with the correct
+fingerprint. This is expected: the actor rotates to a fresh proxy session (and the next accepted
+profile) on a `403`, which is what makes the run reliable.
 
-impit profile matrix (same URL, same POST body, 3 attempts each):
+## Alternative sources evaluated and rejected
 
-| impit `browser` | GraphQL status | Result |
-| --- | ---: | --- |
-| `firefox128` | 200 | `totalReviewCount=25686`, 50 reviews/page, 3/3 |
-| `firefox` | 200 | same, 3/3 |
-| `ios18` | 200 | same, 3/3 |
-| `firefox133` / `firefox135` / `firefox144` | 403 | DataDome JSON interstitial, 3/3 |
-| `chrome` / `chrome131` / `chrome142` | 403 | DataDome interstitial (product page and GraphQL) |
-| `okhttp` / `okhttp5` | 403 | DataDome captcha JSON |
+| Candidate | Why rejected |
+| --- | --- |
+| `mobile.viator.com` / `m.viator.com` | Serve the same web app as `www`; no separate unprotected host |
+| `www.viator.com/orion/graphql`, `/api/graphql` | `404`; the gateway is only `/graphql/` |
+| `api.viator.com/partner/*` | Official partner API; requires an issued `exp-api-key`, not usable by a URL-only actor |
+| Chrome / okhttp impit profiles | `403` DataDome on this target |
+| Tripadvisor `/data/graphql/ids` | Returns only a subset of the reviews Viator merges (≈7.3k vs ≈25.9k) |
+
+Discovery was done with impit itself (no browser) against live Viator through Apify residential and
+datacenter proxies; every row above is a real response, not a guess.
+
+## Auto-healing design (current actor)
+
+- **Correct request shape** — `origin` + `apollo-require-preflight` are always sent.
+- **Profile rotation** — on a DataDome `403` the actor advances through `firefox128 → firefox →
+  ios18`, each with a fresh proxy session (new session id, new impit client).
+- **On-demand profile discovery** — if every known profile is blocked, the actor probes every impit
+  profile with a minimal read-only query and adopts any that return `reviewsDetailed`. This lets it
+  heal automatically when impit adds profiles or DataDome changes its accept list.
+- **Bounded recovery** — retries only for `403`/`408`/`425`/`429`/`5xx`, network/transport errors,
+  and empty data envelopes, with capped exponential backoff and `Retry-After` support.
+- **Tolerant parsing** — case-insensitive field lookup, per-item try/catch, and warnings (never
+  silent empty output) when a response shape or field is missing.
+
+## Viator URL types and how reviews are sourced (2026-10-18)
+
+Viator exposes several page types. Each embeds a server-rendered `__PRELOADED_DATA__` JSON blob and
+links to bookable tour products. Reviews always belong to a **tour product**; listing pages only
+aggregate or link them.
+
+| Input URL type | Example | Reviews source |
+| --- | --- | --- |
+| Tour / product | `/tours/Rome/.../d511-3731COLOSSEUM` | `reviewsDetailed(productCode)` directly |
+| Attraction / point of interest | `/Venice-attractions/St-Marks-Basilica/d522-a758` | `pageModel.productList.products[]` → each product's `reviewsDetailed`; page also shows an aggregate POI rating (`overview.totalReviews`, e.g. 40,229) and a small `reviewsShelf` of 11 product reviews |
+| Destination / location | `/Venice/d522-ttd` | `pageModel.productList.products[]` (plus rendered links) → each product's `reviewsDetailed`; page exposes only an aggregate `reviewSummary` (`count` 9,624) |
+| Category | `/Paris-tours/Walking-Tours/d479-g16-c56` | same as destination |
+| Search | `/searchResults/all?text=rome+food+tour` | rendered product links → each product's `reviewsDetailed` |
 
 Notes:
 
-- DataDome gates on the TLS/header fingerprint, not on a required browser session: the accepted profiles
-  returned the same `reviewsDetailed` payload that the blocked Chrome flow could not obtain.
-- The product summary query returns `productCode`, title, `primaryDestination`, and `reviewSummary(provider: ALL)`
-  (count `25684`), confirming the endpoint and pagination are intact.
-- The actor no longer ships Patchright or a browser base image; `apify/actor-node:22` plus `impit` is sufficient.
-- Rejected alternative: the Tripadvisor `/data/graphql/ids` endpoint is reachable, but its listing for
-  `3731COLOSSEUM` (`d11449756`) returns only `7253` reviews versus Viator's `25686`, so it is a subset and
-  is not used.
+- Product codes are uppercase alphanumeric tokens (`3731COLOSSEUM`, `6700P15`). The `d<id>-<suffix>`
+  path shape is shared with non-products, so `ttd`, `a758`, `g16-c56`, `tagNNN`, and `cNN` are
+  excluded from product-code detection. Without this rule the attraction URL
+  `/Venice-attractions/St-Marks-Basilica/d522-a758` was misread as product code `A758`, which the
+  endpoint rejected with `Product not found: A758` and the run saved `0` reviews while reporting
+  success.
+- The actor resolves listing URLs from the embedded `pageModel.productList.products[]` array first,
+  then falls back to `/tours/.../d<dest>-<code>` links and embedded `productCode` fields. It follows
+  the page's `paginationURLTemplate` for up to `MAX_LISTING_PAGES` when one page yields too few
+  products, and caps resolved products per listing at `MAX_LISTING_PRODUCTS` (10).
+- Verified locally through Apify residential proxy: attraction page resolved 24 products, destination
+  page resolved 71 products across pages, search page resolved 24 products; all produced review
+  data.
+- A run that resolves no product, or extracts no reviews, now fails with a clear error instead of
+  reporting success with an empty dataset.
+- Anti-false-positive note: page HTML legitimately contains the string `datadome`, so HTML is only
+  treated as a DataDome interstitial when the response status is `403`/`429` or the body is a
+  small (`< 20 KB`) `captcha-delivery.com` interstitial page.
