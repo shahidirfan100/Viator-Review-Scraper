@@ -286,15 +286,6 @@ function toSafeHref(value) {
 }
 
 function buildProductTargets(input) {
-    const productCodeInput = getInputValue(input, 'product_code', 'productCode');
-    const directProductCode = extractProductCode(productCodeInput);
-
-    // The product code is an explicit override. When supplied, it is authoritative and the
-    // startUrl field (including its schema default) must not leak into the run.
-    if (directProductCode) {
-        return [{ productUrl: VIATOR_HOME_URL, productCode: directProductCode }];
-    }
-
     const { productUrls, listingUrls } = partitionStartUrls(input);
     const targets = productUrls
         .map((productUrl) => ({ productUrl: toSafeHref(productUrl), productCode: extractProductCode(productUrl) }))
@@ -918,7 +909,7 @@ async function main() {
     if (!productTargets.length) {
         throw new Error(
             'No Viator review target found. Provide a tour product URL like /tours/.../d511-3731COLOSSEUM, '
-                + 'a product_code, or a destination/attraction page that lists tours.',
+                + 'or a destination/attraction/search page that lists tours.',
         );
     }
 

@@ -10,7 +10,7 @@
     - `origin: https://www.viator.com`
     - `referer: <the Viator product URL>`
 - Pagination: `reviewsDetailed(... pagination: { limit, offset } ...)`, `limit` verified up to 50
-- Product identifier: Viator product code parsed from a URL such as `/d511-3731COLOSSEUM`, or supplied directly
+- Product identifier: Viator product code parsed from a product URL such as `/d511-3731COLOSSEUM`
 - Queries used:
     - `ViatorProductReviews` — `reviewsDetailed(productCode, provider: VIATOR, pagination, sortBy, includes, excludes, searchQuery)`
     - `ViatorProductSummary` — `product(productCode) { title, canonicalName, primaryDestination, reviewSummary }`

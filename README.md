@@ -1,6 +1,6 @@
 ## What does Viator Review Scraper do?
 
-Viator Review Scraper collects public reviews from Viator tours, activities, attractions, and destinations. Enter a Viator URL - a single tour page, an attraction page, a destination page, or a search results page - or provide a product code directly. Choose how many reviews and which sorting order you want, and receive structured records with review text, ratings, dates, traveler details, photos, and owner responses when available.
+Viator Review Scraper collects public reviews from Viator tours, activities, attractions, and destinations. Enter a Viator URL - a single tour page, an attraction page, a destination page, or a search results page. Choose how many reviews and which sorting order you want, and receive structured records with review text, ratings, dates, traveler details, photos, and owner responses when available.
 
 When you enter a listing page (a destination, attraction, or search page), the Actor automatically resolves the tours shown on that page and collects reviews for those tours.
 
@@ -46,7 +46,7 @@ The `owner_response` object can include the response ID, title, text, language, 
 ## How to scrape Viator reviews
 
 1. Open Viator Review Scraper in Apify Console.
-2. Enter a Viator URL - a tour page, attraction page, destination page, or search results page - or provide a product code instead.
+2. Enter a Viator URL - a tour page, attraction page, destination page, or search results page.
 3. Set the maximum number of reviews and review pages to request.
 4. Select the sorting option that fits your research goal.
 5. Start the run and inspect the dataset preview.
@@ -57,13 +57,12 @@ The `owner_response` object can include the response ID, title, text, language, 
 | Parameter            | Type    | Required | Default                       | Description                                                                                           |
 | -------------------- | ------- | -------- | ----------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `startUrl`           | String  | No*      | Viator sample URL in the form | Viator URL: a tour page (`/tours/.../d511-3731COLOSSEUM`), a destination page (`/Venice/d522-ttd`), an attraction page (`/Venice-attractions/St-Marks-Basilica/d522-a758`), or a search page. Listing pages are resolved to their tours. |
-| `product_code`       | String  | No       | -                             | Viator product code. When supplied, it is used on its own and the URL field is ignored.    |
 | `results_wanted`     | Integer | No       | `20`                          | Maximum number of review records to save. Minimum value is `1`.                                       |
 | `max_pages`          | Integer | No       | `5`                           | Maximum number of review pages to request. Each page can contain up to 50 reviews.                    |
 | `sort_by`            | String  | No       | `DATE`                        | Review order: `DATE`, `RATING`, `BEST_MATCH`, `HELPFUL_VOTES`, or `ML_SORTED`.                        |
 | `proxyConfiguration` | Object  | No       | Apify Proxy enabled           | Proxy configuration used to keep and rotate browser-like sessions when Viator blocks a request.       |
 
-\* Provide a Viator URL or a product code. The Store form includes a sample tour URL for quick testing.
+\* Provide a Viator URL. The Store form includes a sample tour URL for quick testing.
 
 ## Usage Examples
 
@@ -78,13 +77,13 @@ Collect up to 20 reviews from a Viator product page, using the default date orde
 }
 ```
 
-### Use a Viator product code
+### Choose the review order
 
-If you already know the product code, provide it directly instead of entering a full product URL:
+Collect a tour's reviews in a specific order, for example highest rated first:
 
 ```json
 {
-    "product_code": "3731COLOSSEUM",
+    "startUrl": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM",
     "results_wanted": 30,
     "sort_by": "RATING"
 }
@@ -177,7 +176,7 @@ The following example shows one dataset item with review metadata, traveler info
 
 ## Tips for best results
 
-- Use a complete public Viator product URL containing the product code, or enter the code separately in `product_code`.
+- Use a complete public Viator tour URL that contains the product code, such as `/d511-3731COLOSSEUM`.
 - Start with `results_wanted` between 20 and 50 to confirm that the product and review order meet your needs.
 - Use `DATE` for recent-feedback monitoring, `RATING` for rating-focused research, and `HELPFUL_VOTES` for reviews other travelers considered useful.
 - Increase `max_pages` when you need a broader sample. The available number of reviews depends on the selected product.
@@ -204,7 +203,7 @@ The following example shows one dataset item with review metadata, traveler info
 
 ### Can I collect reviews from any Viator product page?
 
-Yes, use a public Viator tour page, or provide the product code in `product_code`. Product pages with unusual URL formats may work more reliably when the code is entered separately.
+Yes, use a public Viator tour URL that contains a recognizable product code, such as `/d511-3731COLOSSEUM`. Product pages with unusual URL formats may fail to resolve and are reported clearly in the log.
 
 ### Can I use an attraction, destination, or search URL?
 

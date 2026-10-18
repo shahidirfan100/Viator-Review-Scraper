@@ -1,6 +1,6 @@
 {
     "title": "Viator Review Scraper",
-    "description": "Extract reviews from a Viator product page. Provide a Viator product URL or product code, then choose how many reviews to collect.",
+    "description": "Extract reviews from a Viator page. Provide a Viator URL, then choose how many reviews to collect.",
     "type": "object",
     "schemaVersion": 1,
     "properties": {
@@ -11,12 +11,6 @@
             "editor": "textfield",
             "default": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM",
             "prefill": "https://www.viator.com/tours/Rome/Colosseum-and-Ancient-Rome-Tour-with-Roman-Forum-and-Palatine-Hill/d511-3731COLOSSEUM"
-        },
-        "product_code": {
-            "title": "Product code",
-            "type": "string",
-            "description": "Optional Viator product code. When provided it is used on its own and the Viator product URL field is ignored.",
-            "editor": "textfield"
         },
         "results_wanted": {
             "title": "Reviews wanted",
