@@ -83,15 +83,34 @@ datacenter proxies; every row above is a real response, not a guess.
 ## Auto-healing design (current actor)
 
 - **Correct request shape** — `origin` + `apollo-require-preflight` are always sent.
-- **Profile rotation** — on a DataDome `403` the actor advances through `firefox128 → firefox →
-  ios18`, each with a fresh proxy session (new session id, new impit client).
-- **On-demand profile discovery** — if every known profile is blocked, the actor probes every impit
-  profile with a minimal read-only query and adopts any that return `reviewsDetailed`. This lets it
-  heal automatically when impit adds profiles or DataDome changes its accept list.
+- **Session-first rotation** — a block first gets a fresh proxy session (new IP) on the same
+  accepted impit profile, because DataDome blocks a share of individual residential IPs even with
+  a correct fingerprint. After two failed sessions it advances `firefox128 → firefox → ios18`.
+- **Working-profile memory** — the profile that last completed a request is written to the named
+  `viator-review-session-state` key-value store and tried first on later targets and later runs.
+  Rotation and retry details are debug-level, so normal run logs show only progress and final
+  warnings.
+- **On-demand profile discovery** — if every known profile is blocked, the actor probes the
+  remaining impit profiles concurrently with an 8 s probe timeout, a 45 s discovery budget, and a
+  4-way concurrency cap, then adopts and caches any accepted profile for the rest of the run.
 - **Bounded recovery** — retries only for `403`/`408`/`425`/`429`/`5xx`, network/transport errors,
-  and empty data envelopes, with capped exponential backoff and `Retry-After` support.
-- **Tolerant parsing** — case-insensitive field lookup, per-item try/catch, and warnings (never
-  silent empty output) when a response shape or field is missing.
+  non-JSON `200` responses, empty data envelopes, and GraphQL block messages. `Retry-After` is
+  honored, backoff is jittered, and per-target failure/time budgets stop one target from stalling
+  the run. A `429` uses the backoff path instead of rotating the fingerprint.
+- **Partial data is kept** — a GraphQL response with usable `data` plus field-level warnings is
+  accepted with a concise warning instead of discarding the page.
+- **Listing recovery** — destination/attraction/category/search pages use the same session
+  manager. A `200` page without the preloaded state blob is treated as a soft block, and an empty
+  product list is only accepted after a second, distinct session confirms it.
+- **Final recovery pass** — targets that yielded no reviews get one bounded retry with fresh
+  sessions before the run is reported as failed.
+- **Contiguous pagination** — the next `offset` advances by the number of reviews the API actually
+  returned, so a short page or a `results_wanted`-limited first page never skips a window.
+- **Tolerant parsing** — case-insensitive field lookup, per-item try/catch, tolerant
+  `__PRELOADED_DATA__` parsing (trailing `;` and wrapper assignments), and warnings (never silent
+  empty output) when a response shape or field is missing.
+- **Dataset write retry** — each batch is pushed immediately and retried a bounded number of times
+  so a transient dataset write does not lose an otherwise complete page.
 
 ## Viator URL types and how reviews are sourced (2026-10-18)
 
