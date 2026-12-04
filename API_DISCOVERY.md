@@ -47,13 +47,14 @@ every call.
 | --- | --- |
 | `firefox` | `200` |
 | `firefox128` | `200` |
+| `firefox158` | `200` (re-checked 2026-12-04) |
 | `ios18` | `200` |
 | `chrome`, `chrome100`–`chrome151` | `403` DataDome |
 | `firefox133`, `firefox135`, `firefox144` | `403` DataDome |
 | `okhttp`, `okhttp3`, `okhttp4`, `okhttp5` | `403` DataDome |
 
-Rotable accepted profiles: **`firefox128`, `firefox`, `ios18`**. The actor still ships the full
-list and re-probes it on demand (auto-healing) in case the accept list changes.
+Rotable accepted profiles: **`firefox128`, `firefox`, `ios18`, `firefox158`**. The actor still ships
+the full list and re-probes it on demand (auto-healing) in case the accept list changes.
 
 ## Proxy matrix (firefox128, selected headers)
 
@@ -121,8 +122,8 @@ aggregate or link them.
 | Input URL type | Example | Reviews source |
 | --- | --- | --- |
 | Tour / product | `/tours/Rome/.../d511-3731COLOSSEUM` | `reviewsDetailed(productCode)` directly |
-| Attraction / point of interest | `/Venice-attractions/St-Marks-Basilica/d522-a758` | `pageModel.productList.products[]` → each product's `reviewsDetailed`; page also shows an aggregate POI rating (`overview.totalReviews`, e.g. 40,229) and a small `reviewsShelf` of 11 product reviews |
-| Destination / location | `/Venice/d522-ttd` | `pageModel.productList.products[]` (plus rendered links) → each product's `reviewsDetailed`; page exposes only an aggregate `reviewSummary` (`count` 9,624) |
+| Attraction / point of interest | `/Venice-attractions/St-Marks-Basilica/d522-a758` | rendered `/tours/.../d<dest>-<code>` links and embedded `productCode` fields → each product's `reviewsDetailed`; page also shows an aggregate POI rating (`overview.totalReviews`, e.g. 40,229) and a small `reviewsShelf` of 11 product reviews |
+| Destination / location | `/Venice/d522-ttd` | rendered product links and embedded `productCode` fields → each product's `reviewsDetailed`; page exposes only an aggregate `reviewSummary` (`count` 9,624) |
 | Category | `/Paris-tours/Walking-Tours/d479-g16-c56` | same as destination |
 | Search | `/searchResults/all?text=rome+food+tour` | rendered product links → each product's `reviewsDetailed` |
 
@@ -134,10 +135,11 @@ Notes:
   `/Venice-attractions/St-Marks-Basilica/d522-a758` was misread as product code `A758`, which the
   endpoint rejected with `Product not found: A758` and the run saved `0` reviews while reporting
   success.
-- The actor resolves listing URLs from the embedded `pageModel.productList.products[]` array first,
-  then falls back to `/tours/.../d<dest>-<code>` links and embedded `productCode` fields. It follows
-  the page's `paginationURLTemplate` for up to `MAX_LISTING_PAGES` when one page yields too few
-  products, and caps resolved products per listing at `MAX_LISTING_PRODUCTS` (10).
+- The actor resolves listing URLs from `/tours/.../d<dest>-<code>` links and embedded `productCode`
+  fields in the page HTML. The embedded `pageModel.productList.products[]` array is parsed when
+  present, but Viator's server-rendered pages shipped it empty on 2026-12-04, so rendered links are
+  the working source. `paginationURLTemplate` is still read from the embedded blob for up to
+  `MAX_LISTING_PAGES`, and resolved products are capped per listing at `MAX_LISTING_PRODUCTS` (10).
 - Verified locally through Apify residential proxy: attraction page resolved 24 products, destination
   page resolved 71 products across pages, search page resolved 24 products; all produced review
   data.
@@ -146,3 +148,19 @@ Notes:
 - Anti-false-positive note: page HTML legitimately contains the string `datadome`, so HTML is only
   treated as a DataDome interstitial when the response status is `403`/`429` or the body is a
   small (`< 20 KB`) `captcha-delivery.com` interstitial page.
+
+## Failure log (append-only)
+
+| Date | Symptom | Cause | Fix | Check that catches it |
+| --- | --- | --- | --- | --- |
+| 2026-10-18 | Every request `403` DataDome, `0` reviews saved | Request lacked `origin` and `apollo-require-preflight` | Send the same headers as the site's own XHR | Header matrix above |
+| 2026-11-09 | Run `fMzAI4Z02u3PsDWNx` failed after 2m 3s: two 30 s request timeouts, then `403` on every remaining session | DataDome blocked a streak of residential IPs; two 30 s hangs consumed the 120 s target budget, and the old fixed profile list ran out of sessions | GraphQL requests now use the 15 s retry timeout, `MAX_REQUEST_ATTEMPTS` is 14, and `firefox158` is an accepted preferred profile, so more fresh sessions fit before the budget ends | Local forced `chrome` run recovers through session rotation; live 2026-12-04 re-check |
+| 2026-12-04 | Re-verified contract against live Viator from a direct datacenter connection | None | All five `sortBy` values returned data; product, attraction, destination, category, and search URLs all yielded reviews; `firefox158` was accepted and `chrome` returned 403 | `firefox128`, `firefox158`, `ios18` = `200`; `chrome` = `403` |
+| 2026-12-04 | Cloud verification after the fixes (build `1.0.27`) | None | Empty input (`{}`) resolves the schema default product through the residential proxy; run `d3g599WqmXwq5AlC6` succeeded in about 2 s with 20 dataset items. A destination listing input resolved products and run `MgEhlZog4PZOfC1hT` saved 5 items | `apify call just_martin/viator-reviews-scraper` with the default and a destination URL |
+| 2026-12-04 | Bootstrap hypothesis tested and rejected | Hypothesis: a blocked session could be warmed by loading the product page before the GraphQL call | `chrome` returns `403` on the page GET and on the POST before and after it; `firefox128` works cold and sets `datadome`, `XSRF-TOKEN`, and `ORION_SESSION` cookies. No bootstrap step added | Live two-step probe, same Impit client per profile |
+| 2026-12-04 | Rate-limit hypothesis tested and rejected | Hypothesis: large `results_wanted` runs would hit `429` | 20 sequential 50-review pages (1,000 reviews in 11 s) all returned `200` with 1,000 unique IDs | `rate.tmp.mjs` probe, result `anomalies: []` |
+| 2026-12-04 | Documented "primary" listing source was stale | `pageModel.productList.products[]` is empty on destination and attraction pages and absent on search pages | Source-of-truth corrected to rendered links and embedded `productCode`; the parser already used those through its fallback | Parsed live HTML: 71 / 26 / 24 resolved products; no code change needed |
+| 2026-12-04 | Final cleanup, build `1.0.28` | `rating` and `search_query` were read in code but absent from the schema and rejected by `additionalProperties: false` | Removed the unreachable options; the review query now matches the documented sort-only contract | Cloud runs `EsGTy1WSfjU4pKIDR` (20 items) and `dQu8s7JhYnLlMMMwV` (5 items) both `SUCCEEDED` |
+
+
+

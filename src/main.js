@@ -19,11 +19,15 @@ const SESSION_STATE_STORE = 'viator-review-session-state';
 const WORKING_PROFILE_KEY = 'workingProfile';
 const PAGE_SIZE = 50;
 const REQUEST_TIMEOUT_MILLIS = 30_000;
-// Retries use a shorter timeout so a dead proxy IP is abandoned quickly and another session gets
-// a chance inside the per-target recovery budget.
+// GraphQL requests use a shorter timeout so a hung proxy IP is abandoned quickly and another
+// session gets a chance inside the per-target recovery budget. Listing HTML keeps the longer
+// timeout because a real page is hundreds of kilobytes.
 const RETRY_TIMEOUT_MILLIS = 15_000;
 const PROBE_TIMEOUT_MILLIS = 8_000;
-const MAX_REQUEST_ATTEMPTS = 10;
+// DataDome blocks a large share of random residential IPs, so a single request often needs several
+// fresh sessions before one is accepted. The cap is high enough to reach profile discovery, while
+// the per-target failure and time budgets below still stop a hopeless target.
+const MAX_REQUEST_ATTEMPTS = 14;
 const MAX_PROFILE_DISCOVERY_ROUNDS = 2;
 // Per-target recovery budgets keep a persistently blocked or timing-out target from consuming
 // the whole Actor run. Only failed attempts count, so a large but healthy pagination run is never
@@ -44,7 +48,6 @@ const PUSH_DATA_ATTEMPTS = 3;
 const MAX_LISTING_PRODUCTS = 10;
 const MAX_LISTING_PAGES = 3;
 const SORT_VALUES = new Set(['DATE', 'RATING', 'BEST_MATCH', 'HELPFUL_VOTES', 'ML_SORTED']);
-const RATING_VALUES = new Set([1, 2, 3, 4, 5]);
 const RETRYABLE_STATUS_CODES = new Set([408, 425, 429, 500, 502, 503, 504]);
 const BLOCKED_BODY_PATTERN = new RegExp(
     [
@@ -68,10 +71,10 @@ const BLOCKED_BODY_PATTERN = new RegExp(
 // Viator's DataDome edge gates the GraphQL endpoint on the TLS/header fingerprint plus the
 // request shape. Direct testing (2026-10-18, Apify residential and datacenter proxies) found
 // these impit profiles reach the endpoint while every Chrome and okhttp profile is answered
-// with a DataDome 403. The actor rotates through the accepted profiles and, if they are all
-// blocked, re-probes every shipped impit profile so it heals automatically when impit adds
-// profiles or DataDome changes its accept list.
-const PREFERRED_BROWSER_PROFILES = ['firefox128', 'firefox', 'ios18'];
+// with a DataDome 403. firefox158 was added after a 2026-12-04 re-check. The actor rotates
+// through the accepted profiles and, if they are all blocked, re-probes every shipped impit
+// profile so it heals automatically when impit adds profiles or DataDome changes its accept list.
+const PREFERRED_BROWSER_PROFILES = ['firefox128', 'firefox', 'ios18', 'firefox158'];
 
 // Full set of impit `browser` profiles. Used only for on-demand auto-discovery.
 const ALL_BROWSER_PROFILES = [
@@ -93,6 +96,7 @@ const ALL_BROWSER_PROFILES = [
     'firefox133',
     'firefox135',
     'firefox144',
+    'firefox158',
     'okhttp',
     'okhttp3',
     'okhttp4',
@@ -429,20 +433,15 @@ function isBlockedHtml(status, html) {
     return status === 200 && html.length < 20_000 && !html.includes(PRELOADED_DATA_KEY);
 }
 
-function createReviewQuery({ sortBy, rating, searchQuery }) {
-    const includePart = RATING_VALUES.has(rating) ? ` includes: [RATING_${rating}]` : '';
-    const searchPart = searchQuery ? ' searchQuery: $searchQuery' : '';
-
+function createReviewQuery(sortBy) {
     return `
-        query ViatorProductReviews($productCode: ID!, $limit: Int!, $offset: Int!${searchQuery ? ', $searchQuery: String!' : ''}) {
+        query ViatorProductReviews($productCode: ID!, $limit: Int!, $offset: Int!) {
             reviewsDetailed(
                 productCode: $productCode
                 provider: VIATOR
                 pagination: { limit: $limit, offset: $offset }
                 sortBy: ${sortBy}
-                ${includePart}
                 excludes: [MACHINE_TRANSLATED]
-                ${searchPart}
             ) {
                 ${REVIEW_FIELDS}
             }
@@ -718,7 +717,7 @@ async function probeBrowserProfile(proxyConfiguration, browserProfile, productCo
             session,
             {
                 operationName: 'ViatorProductReviews',
-                query: createReviewQuery({ sortBy: 'DATE', rating: null, searchQuery: '' }),
+                query: createReviewQuery('DATE'),
                 variables: { productCode, limit: 1, offset: 0 },
             },
             referer,
@@ -1208,7 +1207,6 @@ async function processProductTarget(target, options) {
         maxPages,
         reviewQuery,
         productQuery,
-        searchQuery,
         proxyConfiguration,
         seen,
         recoveryBudgetMillis,
@@ -1251,8 +1249,10 @@ async function processProductTarget(target, options) {
             if (budgetExhausted()) break;
 
             try {
-                const timeoutMillis = attempt === 1 ? REQUEST_TIMEOUT_MILLIS : RETRY_TIMEOUT_MILLIS;
-                const data = await fetchGraphQL(sessionManager.current(), payload, referer, timeoutMillis);
+                // GraphQL responses are tiny. A hung proxy session is abandoned after the shorter
+                // retry timeout so more fresh sessions fit inside the recovery budget; the longer
+                // timeout is reserved for listing HTML pages.
+                const data = await fetchGraphQL(sessionManager.current(), payload, referer, RETRY_TIMEOUT_MILLIS);
                 sessionManager.markSuccess();
                 return data;
             } catch (error) {
@@ -1331,7 +1331,6 @@ async function processProductTarget(target, options) {
                         productCode: target.productCode,
                         limit,
                         offset,
-                        ...(searchQuery && { searchQuery }),
                     },
                 },
                 `Reviews request for ${target.productCode}${labelSuffix}, page ${page}`,
@@ -1434,12 +1433,6 @@ async function main() {
     const resultsWanted = normalizeNumber(getInputValue(input, 'results_wanted', 'resultsWanted'), 20, 1);
     const maxPages = normalizeNumber(getInputValue(input, 'max_pages', 'maxPages'), 5, 1);
     const sortBy = normalizeSortBy(getInputValue(input, 'sort_by', 'sortBy'));
-    const ratingInput = getInputValue(input, 'rating');
-    const rating = ratingInput === undefined || ratingInput === null || ratingInput === ''
-        ? null
-        : normalizeNumber(ratingInput, null, 1, 5);
-    const searchQueryInput = getInputValue(input, 'search_query', 'searchQuery');
-    const searchQuery = typeof searchQueryInput === 'string' ? searchQueryInput.trim() : '';
     const proxyConfigurationValue = getInputValue(input, 'proxyConfiguration', 'proxy_configuration');
     const proxyConfigurationInput = isRecord(proxyConfigurationValue) ? proxyConfigurationValue : null;
 
@@ -1495,7 +1488,7 @@ async function main() {
     let totalSaved = 0;
     const seen = new Set();
     const failedTargets = [];
-    const reviewQuery = createReviewQuery({ sortBy, rating, searchQuery });
+    const reviewQuery = createReviewQuery(sortBy);
     const productQuery = createProductQuery();
 
     const runTargets = async (targets, recoveryBudgetMillis, labelSuffix = '', deadlineAt = null) => {
@@ -1512,7 +1505,6 @@ async function main() {
                 maxPages,
                 reviewQuery,
                 productQuery,
-                searchQuery,
                 proxyConfiguration,
                 seen,
                 recoveryBudgetMillis: targetRecoveryBudget,
