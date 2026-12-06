@@ -1226,6 +1226,7 @@ async function processProductTarget(target, options) {
     let failedAttempts = 0;
     let recoveryStartedAt = null;
     let lastError = null;
+    let confirmedEmpty = false;
 
     const recordFailure = () => {
         failedAttempts += 1;
@@ -1361,6 +1362,8 @@ async function processProductTarget(target, options) {
             break;
         }
         if (!reviews.length) {
+            const reportedTotal = getCaseInsensitiveField(reviewSet, 'totalReviewCount');
+            confirmedEmpty = offset === 0 && (reportedTotal === 0 || reportedTotal === '0');
             log.info(`No more reviews | product=${target.productCode}${labelSuffix} | page=${page}`);
             break;
         }
@@ -1424,7 +1427,11 @@ async function processProductTarget(target, options) {
         offset = nextOffset;
     }
 
-    return { saved, failed: saved === 0, reason: lastError?.message || 'No reviews were returned.' };
+    return {
+        saved,
+        failed: saved === 0 && !confirmedEmpty,
+        reason: confirmedEmpty ? 'The tour has no reviews.' : lastError?.message || 'No reviews were returned.',
+    };
 }
 
 async function main() {
@@ -1488,6 +1495,7 @@ async function main() {
     let totalSaved = 0;
     const seen = new Set();
     const failedTargets = [];
+    const unresolvedProducts = new Set(productTargets.map((target) => target.productCode));
     const reviewQuery = createReviewQuery(sortBy);
     const productQuery = createProductQuery();
 
@@ -1511,12 +1519,13 @@ async function main() {
                 labelSuffix,
             });
             totalSaved += result.saved;
+            if (!result.failed) unresolvedProducts.delete(target.productCode);
 
             if (result.saved > 0) {
                 log.info(
                     `Product ${target.productCode}${labelSuffix} contributed ${result.saved} review(s). Total: ${totalSaved}/${resultsWanted}.`,
                 );
-            } else {
+            } else if (result.failed) {
                 failedTargets.push(target);
                 log.warning(`Product ${target.productCode}${labelSuffix} produced no reviews: ${result.reason}`);
             }
@@ -1544,7 +1553,7 @@ async function main() {
         }
     }
 
-    if (totalSaved === 0) {
+    if (totalSaved === 0 && unresolvedProducts.size) {
         throw new Error(
             'No reviews were extracted. Confirm the Viator URL points to a tour product page or a listing '
                 + 'page with bookable products, and that the run uses a working proxy.',
